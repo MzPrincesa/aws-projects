@@ -93,4 +93,3 @@ Outputs:
   VpcCidr:
     Description: CIDR block of the environment VPC
     Value: !Ref VpcCidr
-Transform: AWS::Serverless-2016-10-31

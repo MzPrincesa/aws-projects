@@ -1,80 +1,279 @@
-# EduTech Corp. - CloudFormation Environments
+# EduTech Infrastructure on AWS
 
-One parameterized template (`edutech-environment.yaml`) builds a complete,
-isolated environment. `deploy.sh` supplies the per-environment values.
+A multi-environment infrastructure-as-code project built with **AWS CloudFormation**. It provisions separate `dev`, `staging`, and `prod` environments from one reusable, parameterized root template and two nested templates.
 
-| Env     | VPC CIDR     | Subnets                     | Instance  | Stack name       |
-|---------|--------------|-----------------------------|-----------|------------------|
-| dev     | 10.10.0.0/16 | 10.10.1.0/24, 10.10.2.0/24  | t3.micro  | edutech-dev      |
-| staging | 10.20.0.0/16 | 10.20.1.0/24, 10.20.2.0/24  | t3.small  | edutech-staging  |
-| prod    | 10.30.0.0/16 | 10.30.1.0/24, 10.30.2.0/24  | t3.medium | edutech-prod     |
+## 1. Project overview
 
-## Prerequisites
-- AWS CLI v2 configured (`aws configure`), with permissions for CloudFormation, EC2, VPC, IAM, SSM
-- Region: defaults to us-east-1; override with `export AWS_REGION=eu-west-1`
+EduTech Corp. is moving its application infrastructure to AWS and needs repeatable, environment-separated deployments. This project demonstrates how to define network and compute resources as code, package nested templates, and deploy isolated environments consistently.
 
-## Deploy
-    ./deploy.sh dev
-    ./deploy.sh staging
-    ./deploy.sh prod
+### Project objectives
 
-## Verify
-1. Open the `WebsiteUrl` output in a browser - you should see the environment name.
-2. Confirm isolation: `aws ec2 describe-vpcs --filters Name=tag:Project,Values=EduTech`
-   shows three VPCs with different CIDRs and no peering connections between them.
-3. Shell access (no SSH needed): `aws ssm start-session --target <WebServerInstanceId>`
+- Build reusable CloudFormation templates for network and compute infrastructure.
+- Separate infrastructure into nested stacks for maintainability.
+- Deploy independent `dev`, `staging`, and `prod` environments using parameter files.
+- Use an S3 bucket to store packaged nested-stack templates.
+- Deploy a basic Apache web server on Amazon Linux 2023.
+- Use an EC2 IAM role and Systems Manager rather than opening SSH access.
+- Verify deployments through CloudFormation outputs and HTTP checks.
 
-## Change an environment
-1. Edit `edutech-environment.yaml` (or the values in `deploy.sh`).
-2. Test in dev first: `./deploy.sh dev`
-3. To preview changes without applying, add `--no-execute-changeset` to the
-   `aws cloudformation deploy` command and inspect the change set in the console.
-4. Promote: staging, then prod.
-Never edit resources by hand in the console - that causes drift. Check with:
-`aws cloudformation detect-stack-drift --stack-name edutech-dev`
+### Deployed environment configuration
 
-## Tear down
-    aws cloudformation delete-stack --stack-name edutech-dev
-    aws cloudformation wait stack-delete-complete --stack-name edutech-dev
+| Environment | VPC CIDR | Public subnet CIDR | Instance type |
+|---|---|---|---|
+| dev | `10.10.0.0/16` | `10.10.1.0/24` | `t3.micro` |
+| staging | `10.20.0.0/16` | `10.20.1.0/24` | `t3.micro` |
+| prod | `10.30.0.0/16` | `10.30.1.0/24` | `t3.micro` |
 
-## Troubleshooting
-- Stack ends in ROLLBACK_COMPLETE: it must be deleted before redeploying. Read the
-  failure reason under the stack's Events tab.
-- "Requires capabilities: [CAPABILITY_IAM]": the template creates an IAM role; the flag is already in deploy.sh.
-- Page does not load right after deploy: wait 1-2 minutes for UserData to finish installing Apache.
+All three parent stacks reached `CREATE_COMPLETE`. Each website returned HTTP `200` during deployment verification.
 
+## 2. Architecture
 
-aws cloudformation create-stack --stack-name edutech-dev --template-body file://templates/packaged-root.yaml --parameters file://parameters/dev.json --capabilities CAPABILITY_IAM
+![EduTech CloudFormation architecture](documentation/architecture.png)
 
-Network stack creation failed cz it requires CAPABILITY_AUTO_EXPAND. 
-Had to run 
-aws cloudformation create-stack --stack-name edutech-dev --template-body file://templates/packaged-root.yaml --parameters file://parameters/dev.json --capabilities CAPABILITY_AUTO_EXPAND
+### Stack design
 
-Compute stack failed cz it requires CAPABILITY_IAM
-Had to run 
-aws cloudformation create-stack --stack-name edutech-dev --template-body file://templates/packaged-root.yaml --parameters file://parameters/dev.json --capabilities CAPABILITY_AUTO_EXPAND CAPABILITY_IAM
+One root template orchestrates two nested stacks in each environment:
 
-aws cloudformation describe-stacks \
+- **Root stack (`root.yaml`)** — accepts environment-specific parameters, creates the nested stacks, passes network outputs to the compute stack, and exposes the final deployment outputs.
+- **Network nested stack (`network.yaml`)** — creates the VPC, Internet Gateway, gateway attachment, public subnet, route table, default internet route, and subnet association.
+- **Compute nested stack (`compute.yaml`)** — creates the HTTP security group, EC2 IAM role and instance profile, and EC2 web server.
+
+The root stack passes `VpcId` and `PublicSubnetId` from the network stack outputs into the compute stack. This ensures that each EC2 instance is deployed into the correct environment's VPC and subnet.
+
+### Network resources
+
+Each environment receives its own VPC with DNS support and DNS hostnames enabled. The public subnet automatically assigns public IPv4 addresses. Its route table sends internet-bound traffic (`0.0.0.0/0`) to the Internet Gateway.
+
+### Compute resources
+
+Each environment receives:
+
+- An EC2 instance using the Amazon Linux 2023 public SSM AMI parameter.
+- A `t3.micro` instance type.
+- An EC2 security group allowing inbound HTTP on TCP port 80 from `0.0.0.0/0`.
+- An IAM role and instance profile with `AmazonSSMManagedInstanceCore`.
+- IMDSv2 required.
+- An encrypted 8 GiB `gp3` EBS root volume.
+- User data that installs and starts Apache (`httpd`) and writes an environment-specific welcome page.
+
+SSH ingress is not configured.
+
+### Packaging flow
+
+CloudFormation nested stacks need accessible child-template URLs. The AWS CLI `cloudformation package` command uploads the local nested templates to the private S3 artifact bucket and rewrites the root template's local nested-template references to S3 URLs. The generated packaged root template is then used for stack creation or updates.
+
+## 3. Repository structure
+
+```text
+edutech-infrastructure/
+├── scripts/
+│   ├── artifact-bucket.sh
+│   ├── deploy.sh
+│   └── verify.sh                # post-deployment security and isolation checks
+├── templates/
+│   ├── root.yaml
+│   ├── network.yaml
+│   └── compute.yaml
+├── parameters/
+│   ├── dev.json
+│   ├── staging.json
+│   └── prod.json
+├── documentation/
+│   └── architecture.png
+├── build/                       # generated by deploy.sh; git-ignored
+│   └── packaged-root.yaml
+├── .gitignore
+└── README.md
+```
+
+The three source templates are the files maintained by the project. `build/packaged-root.yaml` is generated by the packaging command (`scripts/deploy.sh` runs it for you); do not edit it directly. The `build/` folder is listed in `.gitignore`, so it is not committed and does not exist in a fresh clone. `deploy.sh` creates it when it runs.
+
+## 4. Creating the source templates
+
+The source templates are the foundation of the project and should be created before packaging or deployment.
+
+Create the project directories from the repository root:
+
+```bash
+mkdir -p scripts templates parameters documentation
+```
+
+Create the three CloudFormation source files:
+
+```bash
+touch templates/root.yaml
+touch templates/network.yaml
+touch templates/compute.yaml
+```
+
+Create one parameter file for each environment:
+
+```bash
+touch parameters/dev.json
+touch parameters/staging.json
+touch parameters/prod.json
+```
+
+### `network.yaml`
+
+Define the reusable network layer. It accepts the environment name, VPC CIDR, and public subnet CIDR as parameters. It provisions the VPC, Internet Gateway, public subnet, route table, default route, and route table association. Export the VPC ID and public subnet ID as stack outputs for the root template to pass to the compute nested stack.
+
+### `compute.yaml`
+
+Define the reusable compute layer. It accepts the environment name, VPC ID, public subnet ID, instance type, and AMI ID. It provisions the HTTP security group, EC2 IAM role and instance profile, and EC2 instance. Configure the instance with the Apache user-data script, IMDSv2, and encrypted EBS storage. Export the instance ID, public IP, and website URL.
+
+### `root.yaml`
+
+Define the parent orchestration template. It accepts the environment name and network CIDRs, plus the instance type and AMI parameter. It creates `NetworkStack` and `ComputeStack` as `AWS::CloudFormation::Stack` resources. Pass the network stack's VPC and subnet outputs into the compute stack. Expose the environment, VPC, subnet, instance ID, public IP, and website URL as root stack outputs.
+
+### Environment parameter files
+
+Each parameter file supplies values to the same root template. The three CIDR pairs must remain non-overlapping:
+
+- `dev.json`: `10.10.0.0/16` and `10.10.1.0/24`
+- `staging.json`: `10.20.0.0/16` and `10.20.1.0/24`
+- `prod.json`: `10.30.0.0/16` and `10.30.1.0/24`
+
+All environments use `t3.micro` for this project. The root template's `LatestAmiId` parameter uses the public Amazon Linux 2023 SSM parameter path:
+
+```text
+/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+```
+
+## 5. Prerequisites
+
+- An AWS account with permissions to manage CloudFormation, S3, EC2, VPC, IAM roles, and instance profiles.
+- AWS CLI v2 installed and configured.
+- Bash shell for the commands in this README.
+- Access to AWS region `us-east-1`.
+- The project repository cloned or opened in a development environment such as GitHub Codespaces.
+
+Confirm the AWS identity before deploying:
+
+```bash
+aws sts get-caller-identity
+```
+
+The deployment commands below explicitly specify `us-east-1`.
+
+## 6. Initial deployment
+
+Run all commands from the repository root (`edutech-infrastructure/`).
+
+### Step 1: Create the S3 artifact bucket
+
+The bucket stores packaged nested-stack templates. Run the script once per AWS account and region:
+
+```bash
+chmod +x scripts/artifact-bucket.sh
+./scripts/artifact-bucket.sh
+```
+
+The script creates a bucket following this naming pattern:
+
+```text
+edutech-cfn-artifacts-<AWS_ACCOUNT_ID>-us-east-1
+```
+
+The script configures S3 Block Public Access, versioning, and default SSE-S3 encryption. The bucket is shared by the three environment deployments and is not created or deleted by the CloudFormation environment stacks.
+
+### Step 2: Deploy the environments
+
+Deploy the environments one after the other, starting with dev:
+
+```bash
+chmod +x scripts/*.sh
+./scripts/deploy.sh dev
+./scripts/deploy.sh staging
+./scripts/deploy.sh prod
+```
+
+Run them one at a time. All three runs write the same `build/packaged-root.yaml`, and each
+run waits for its stack to finish before it returns.
+
+For the environment you name, `deploy.sh`:
+
+1. Checks that the argument is `dev`, `staging`, or `prod`.
+2. Creates the `build/` directory if it does not exist.
+3. Packages the nested templates: uploads `network.yaml` and `compute.yaml` to the artifact
+   bucket and writes `build/packaged-root.yaml` with the S3 URLs filled in.
+4. Creates the stack `edutech-<env>` from that file using `parameters/<env>.json` and the
+   `CAPABILITY_IAM` capability.
+5. Waits until the stack reaches `CREATE_COMPLETE`.
+6. Prints the stack outputs.
+
+`CAPABILITY_IAM` acknowledges that the compute template creates an IAM role and instance profile. 
+If it is missing, the nested stack fails with a "requires capabilities" error.
+
+The script only **creates** stacks. Running it for an environment that already exists fails
+with an `AlreadyExists` error; use the update procedure in section 7 instead. If a first
+deployment fails, the stack is left in `ROLLBACK_COMPLETE` and must be deleted before you
+retry (see section 8 for the delete and wait commands). The failure reason is in the stack
+events.
+
+#### Manual deployment (what `deploy.sh` automates)
+
+The same steps can be run by hand. Package the templates:
+
+```bash
+REGION="us-east-1"
+ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+BUCKET_NAME="edutech-cfn-artifacts-${ACCOUNT_ID}-${REGION}"
+
+mkdir -p build
+
+aws cloudformation package \
+  --template-file templates/root.yaml \
+  --s3-bucket "$BUCKET_NAME" \
+  --output-template-file build/packaged-root.yaml \
+  --region "$REGION"
+```
+
+Create the dev stack:
+
+```bash
+aws cloudformation create-stack \
   --stack-name edutech-dev \
-  --query 'Stacks[0].Outputs' \
-  --output table
+  --template-body file://build/packaged-root.yaml \
+  --parameters file://parameters/dev.json \
+  --capabilities CAPABILITY_IAM \
+  --region us-east-1
+```
 
-on to staging & prod
+Create staging and prod:
+
+```bash
 for ENV in staging prod; do
   aws cloudformation create-stack \
     --stack-name "edutech-${ENV}" \
-    --template-body file://templates/packaged-root.yaml \
+    --template-body file://build/packaged-root.yaml \
     --parameters "file://parameters/${ENV}.json" \
-    --capabilities CAPABILITY_AUTO_EXPAND CAPABILITY_IAM \
+    --capabilities CAPABILITY_IAM \
     --region us-east-1
 done
+```
 
-aws cloudformation describe-stacks \
-  --stack-name edutech-staging edutech-prod \
-  --query 'Stacks[*].[StackName,StackStatus]' \
-  --output table \
-  --region us-east-1
+`create-stack` returns immediately. Wait for each stack with
+`aws cloudformation wait stack-create-complete --stack-name <name> --region us-east-1`
+before moving on.
 
+### Step 3: Check deployment status
+
+```bash
+for ENV in dev staging prod; do
+  aws cloudformation describe-stacks \
+    --stack-name "edutech-${ENV}" \
+    --query 'Stacks[0].[StackName,StackStatus]' \
+    --output table \
+    --region us-east-1
+done
+```
+
+A successful initial deployment ends with `CREATE_COMPLETE` for each parent stack.
+
+### Step 4: Retrieve outputs
+
+```bash
 for ENV in dev staging prod; do
   echo "===== ${ENV^^} ====="
   aws cloudformation describe-stacks \
@@ -83,4 +282,259 @@ for ENV in dev staging prod; do
     --output table \
     --region us-east-1
 done
+```
 
+The outputs include the environment, VPC ID, public subnet ID, EC2 instance ID, public IP, and website URL.
+
+### Step 5: Verify the web servers
+
+```bash
+for ENV in dev staging prod; do
+  URL="$(aws cloudformation describe-stacks \
+    --stack-name "edutech-${ENV}" \
+    --query "Stacks[0].Outputs[?OutputKey=='WebsiteURL'].OutputValue" \
+    --output text \
+    --region us-east-1)"
+
+  echo "===== ${ENV^^} ====="
+  curl -sS -o /dev/null -w "HTTP Status: %{http_code}\n" "$URL"
+done
+```
+
+An HTTP `200` response confirms that the web server answered the request. It does not, by itself, validate every security control or application behavior.
+
+### Step 6: Verify security controls and isolation
+
+Step 5 only proves that each web server answers HTTP requests. This step checks the
+security and isolation claims made in this README against the live AWS resources.
+
+Run from the repository root (requires AWS CLI v2, `curl`, and `python3`):
+
+```bash
+chmod +x scripts/verify.sh
+./scripts/verify.sh
+```
+
+The script runs every check, prints `PASS` or `FAIL` for each, and exits with a non-zero
+status if anything failed (so it can be reused in automation later).
+
+| Check | What it proves | How |
+|---|---|---|
+| Stack status | Each parent stack finished successfully | `CREATE_COMPLETE` or `UPDATE_COMPLETE` |
+| Website | The web server is reachable | `WebsiteURL` output returns HTTP `200` |
+| IMDSv2 required | The instance metadata service rejects v1 requests | `MetadataOptions.HttpTokens` is `required` |
+| Encrypted gp3 volume | Root volume is encrypted at rest and uses gp3 | `Encrypted` is `True` and `VolumeType` is `gp3` |
+| Systems Manager | The instance can be managed without SSH | SSM `PingStatus` is `Online` |
+| One VPC per environment | Each environment has its own network | Exactly one VPC per environment |
+| Non-overlapping CIDRs | The networks do not share address space | Pairwise overlap test on the three CIDR blocks |
+| No VPC peering | No network path was created between environments | No active or pending peering connection involving these VPCs |
+
+The checks locate resources by the `aws:cloudformation:stack-name` tag that CloudFormation
+adds to everything it creates. Nested stacks are named `edutech-<env>-<LogicalId>-<random>`,
+so the filter `edutech-<env>-*` finds each environment's resources.
+
+#### Running the checks manually
+
+To inspect a single check yourself, these are the underlying commands.
+
+IMDSv2 (expect `required` for every instance):
+
+```bash
+aws ec2 describe-instances \
+  --filters "Name=tag:aws:cloudformation:stack-name,Values=edutech-*" \
+            "Name=instance-state-name,Values=running" \
+  --query 'Reservations[*].Instances[*].[InstanceId,MetadataOptions.HttpTokens]' \
+  --output table \
+  --region us-east-1
+```
+
+Root volume encryption and type (expect `True` and `gp3`):
+
+```bash
+for ID in $(aws ec2 describe-instances \
+  --filters "Name=tag:aws:cloudformation:stack-name,Values=edutech-*" \
+            "Name=instance-state-name,Values=running" \
+  --query 'Reservations[*].Instances[*].InstanceId' \
+  --output text --region us-east-1); do
+  aws ec2 describe-volumes \
+    --filters "Name=attachment.instance-id,Values=${ID}" \
+    --query 'Volumes[*].[VolumeId,VolumeType,Encrypted]' \
+    --output text --region us-east-1
+done
+```
+
+Systems Manager registration (expect `Online`):
+
+```bash
+aws ssm describe-instance-information \
+  --query 'InstanceInformationList[*].[InstanceId,PingStatus]' \
+  --output table \
+  --region us-east-1
+```
+
+VPCs and CIDR ranges (expect three VPCs with different ranges):
+
+```bash
+aws ec2 describe-vpcs \
+  --filters "Name=tag:aws:cloudformation:stack-name,Values=edutech-*" \
+  --query 'Vpcs[*].[CidrBlock,VpcId]' \
+  --output table \
+  --region us-east-1
+```
+
+VPC peering (expect no output):
+
+```bash
+aws ec2 describe-vpc-peering-connections \
+  --filters "Name=status-code,Values=active,pending-acceptance,provisioning" \
+  --query 'VpcPeeringConnections[*].VpcPeeringConnectionId' \
+  --output text \
+  --region us-east-1
+```
+
+This manual peering query covers the whole region, so it also reports peering connections
+that belong to other projects in the same account. The script limits the check to the
+three EduTech VPCs.
+
+#### What these checks do not prove
+
+- They show that no peering connection exists. They do not send test traffic between
+  environments, and they do not examine other possible paths such as Transit Gateway
+  attachments or VPN connections, which this project does not create.
+- A newly launched instance can take a few minutes to register with Systems Manager. If
+  only that check fails right after deployment, wait and run the script again.
+- The checks cover resources that carry the CloudFormation stack-name tag. Resources
+  created by hand outside CloudFormation are not examined.
+
+## 7. Updating an existing environment
+
+Make changes to the source templates or the intended environment parameter file. Do not edit `build/packaged-root.yaml` directly.
+
+### Step 1: Repackage
+
+After changing any source template, rerun the packaging command from "Manual deployment" in section 6 (`deploy.sh` cannot be used here because it only creates stacks). This uploads the updated nested templates and regenerates `build/packaged-root.yaml`.
+
+### Step 2: Update the selected stack
+
+Example for dev:
+
+```bash
+aws cloudformation update-stack \
+  --stack-name edutech-dev \
+  --template-body file://build/packaged-root.yaml \
+  --parameters file://parameters/dev.json \
+  --capabilities CAPABILITY_IAM \
+  --region us-east-1
+```
+
+For staging or production, change the stack name and parameter file. Recommended promotion order: deploy and verify dev, then staging, then prod.
+
+CloudFormation may return `No updates are to be performed` if the submitted template and parameters do not result in a change.
+
+### Step 3: Monitor the update
+
+```bash
+aws cloudformation describe-stacks \
+  --stack-name edutech-dev \
+  --query 'Stacks[0].StackStatus' \
+  --output text \
+  --region us-east-1
+```
+
+A successful update ends in `UPDATE_COMPLETE`. Review stack events if the operation fails:
+
+```bash
+aws cloudformation describe-stack-events \
+  --stack-name edutech-dev \
+  --max-items 30 \
+  --query 'StackEvents[*].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]' \
+  --output table \
+  --region us-east-1
+```
+
+Consider using a CloudFormation change set before changes that may replace resources or affect availability, particularly in staging and production. Changes to CIDRs, subnet configuration, or AMI/instance properties can have replacement or connectivity implications.
+
+## 8. Maintenance and teardown
+
+### Routine status checks
+
+```bash
+for ENV in dev staging prod; do
+  aws cloudformation describe-stacks \
+    --stack-name "edutech-${ENV}" \
+    --query 'Stacks[0].[StackName,StackStatus]' \
+    --output table \
+    --region us-east-1
+done
+```
+
+### Check for drift
+
+CloudFormation drift detection can identify supported differences between the template and live resources:
+
+```bash
+aws cloudformation detect-stack-drift \
+  --stack-name edutech-dev \
+  --region us-east-1
+```
+
+Use the returned detection ID to retrieve the result:
+
+```bash
+aws cloudformation describe-stack-drift-detection-status \
+  --stack-drift-detection-id <drift-detection-id> \
+  --region us-east-1
+```
+
+Drift detection does not cover every resource property, so an `IN_SYNC` result is not proof that every aspect of the environment is correct.
+
+### Delete one environment
+
+```bash
+aws cloudformation delete-stack \
+  --stack-name edutech-dev \
+  --region us-east-1
+```
+
+### Delete all three environments
+
+```bash
+for ENV in dev staging prod; do
+  aws cloudformation delete-stack \
+    --stack-name "edutech-${ENV}" \
+    --region us-east-1
+done
+```
+
+Wait for all deletions to finish:
+
+```bash
+for ENV in dev staging prod; do
+  aws cloudformation wait stack-delete-complete \
+    --stack-name "edutech-${ENV}" \
+    --region us-east-1
+done
+```
+
+Deleting the parent stack also deletes its nested stacks and their managed resources. If deletion fails, inspect the CloudFormation stack events and the resource marked `DELETE_FAILED` before retrying.
+
+### Artifact bucket cleanup
+
+The S3 artifact bucket is separate from the environment stacks and remains after their deletion. Keep it if you plan to deploy or update the environments again.
+
+If you decide to remove it, first confirm it is no longer needed. The bucket has versioning enabled, so deleting only current objects may leave noncurrent versions behind. Review and remove all object versions before deleting the bucket.
+
+## 9. Security and cost considerations
+
+This is a learning and portfolio project.
+
+- EC2 instances run in public subnets and have public IPv4 addresses.
+- Inbound HTTP TCP/80 is allowed from `0.0.0.0/0`.
+- SSH ingress is not configured.
+- EC2 uses an instance profile with `AmazonSSMManagedInstanceCore`.
+- IMDSv2 is required.
+- The EBS root volume is encrypted and uses `gp3`.
+- The artifact bucket has S3 Block Public Access, versioning, and default SSE-S3 encryption.
+- EC2 instances, public IPv4 addresses, and other AWS resources can incur charges while provisioned.
+
+For a production design, consider private application subnets behind an Application Load Balancer, HTTPS with managed certificates, restricted ingress, centralized logging and monitoring, reviewed least-privilege IAM policies, and controlled deployment approvals. Delete unused environments to avoid unnecessary charges.
