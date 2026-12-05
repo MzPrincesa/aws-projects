@@ -44,3 +44,43 @@ Never edit resources by hand in the console - that causes drift. Check with:
 - Page does not load right after deploy: wait 1-2 minutes for UserData to finish installing Apache.
 
 
+aws cloudformation create-stack --stack-name edutech-dev --template-body file://templates/packaged-root.yaml --parameters file://parameters/dev.json --capabilities CAPABILITY_IAM
+
+Network stack creation failed cz it requires CAPABILITY_AUTO_EXPAND. 
+Had to run 
+aws cloudformation create-stack --stack-name edutech-dev --template-body file://templates/packaged-root.yaml --parameters file://parameters/dev.json --capabilities CAPABILITY_AUTO_EXPAND
+
+Compute stack failed cz it requires CAPABILITY_IAM
+Had to run 
+aws cloudformation create-stack --stack-name edutech-dev --template-body file://templates/packaged-root.yaml --parameters file://parameters/dev.json --capabilities CAPABILITY_AUTO_EXPAND CAPABILITY_IAM
+
+aws cloudformation describe-stacks \
+  --stack-name edutech-dev \
+  --query 'Stacks[0].Outputs' \
+  --output table
+
+on to staging & prod
+for ENV in staging prod; do
+  aws cloudformation create-stack \
+    --stack-name "edutech-${ENV}" \
+    --template-body file://templates/packaged-root.yaml \
+    --parameters "file://parameters/${ENV}.json" \
+    --capabilities CAPABILITY_AUTO_EXPAND CAPABILITY_IAM \
+    --region us-east-1
+done
+
+aws cloudformation describe-stacks \
+  --stack-name edutech-staging edutech-prod \
+  --query 'Stacks[*].[StackName,StackStatus]' \
+  --output table \
+  --region us-east-1
+
+for ENV in dev staging prod; do
+  echo "===== ${ENV^^} ====="
+  aws cloudformation describe-stacks \
+    --stack-name "edutech-${ENV}" \
+    --query 'Stacks[0].Outputs[*].[OutputKey,OutputValue]' \
+    --output table \
+    --region us-east-1
+done
+
