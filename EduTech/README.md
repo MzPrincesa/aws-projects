@@ -69,7 +69,8 @@ edutech-infrastructure/
 ├── scripts/
 │   ├── artifact-bucket.sh
 │   ├── deploy.sh
-│   └── verify.sh                # post-deployment security and isolation checks
+│   ├── verify.sh                # post-deployment security and isolation checks
+│   └── delete-artifact-bucket.sh  # permanent cleanup of the artifact bucket
 ├── templates/
 │   ├── root.yaml
 │   ├── network.yaml
@@ -198,12 +199,15 @@ For the environment you name, `deploy.sh`:
 3. Packages the nested templates: uploads `network.yaml` and `compute.yaml` to the artifact
    bucket and writes `build/packaged-root.yaml` with the S3 URLs filled in.
 4. Creates the stack `edutech-<env>` from that file using `parameters/<env>.json` and the
-   `CAPABILITY_IAM` capability.
+   `CAPABILITY_AUTO_EXPAND` and `CAPABILITY_IAM` capabilities.
 5. Waits until the stack reaches `CREATE_COMPLETE`.
 6. Prints the stack outputs.
 
-`CAPABILITY_IAM` acknowledges that the compute template creates an IAM role and instance profile. 
-If it is missing, the nested stack fails with a "requires capabilities" error.
+The two capabilities are required for different reasons. `CAPABILITY_IAM` acknowledges that
+the compute template creates an IAM role and instance profile. `CAPABILITY_AUTO_EXPAND` is
+needed because `network.yaml` declares a `Transform: AWS::Serverless-2016-10-31` line;
+CloudFormation asks for this acknowledgment whenever a template in the stack uses a transform.
+If either is missing, the nested stack fails with a "requires capabilities" error.
 
 The script only **creates** stacks. Running it for an environment that already exists fails
 with an `AlreadyExists` error; use the update procedure in section 7 instead. If a first
@@ -236,7 +240,7 @@ aws cloudformation create-stack \
   --stack-name edutech-dev \
   --template-body file://build/packaged-root.yaml \
   --parameters file://parameters/dev.json \
-  --capabilities CAPABILITY_IAM \
+  --capabilities CAPABILITY_AUTO_EXPAND CAPABILITY_IAM \
   --region us-east-1
 ```
 
@@ -248,7 +252,7 @@ for ENV in staging prod; do
     --stack-name "edutech-${ENV}" \
     --template-body file://build/packaged-root.yaml \
     --parameters "file://parameters/${ENV}.json" \
-    --capabilities CAPABILITY_IAM \
+    --capabilities CAPABILITY_AUTO_EXPAND CAPABILITY_IAM \
     --region us-east-1
 done
 ```
@@ -423,7 +427,7 @@ aws cloudformation update-stack \
   --stack-name edutech-dev \
   --template-body file://build/packaged-root.yaml \
   --parameters file://parameters/dev.json \
-  --capabilities CAPABILITY_IAM \
+  --capabilities CAPABILITY_AUTO_EXPAND CAPABILITY_IAM \
   --region us-east-1
 ```
 
@@ -522,11 +526,27 @@ Deleting the parent stack also deletes its nested stacks and their managed resou
 
 The S3 artifact bucket is separate from the environment stacks and remains after their deletion. Keep it if you plan to deploy or update the environments again.
 
-If you decide to remove it, first confirm it is no longer needed. The bucket has versioning enabled, so deleting only current objects may leave noncurrent versions behind. Review and remove all object versions before deleting the bucket.
+When you no longer need it, delete the environment stacks first, then run:
+
+```bash
+./scripts/delete-artifact-bucket.sh
+```
+
+The deletion is permanent, so the script asks you to type the bucket name before it removes anything.
+
+The bucket cannot be removed with a simple `aws s3 rb --force`. Versioning is enabled, and that command deletes only the current objects. Older versions and delete markers remain, and S3 refuses to delete a bucket that still holds them (`BucketNotEmpty`). The script handles this in three stages:
+
+1. Confirms the bucket exists and asks for confirmation.
+2. Permanently deletes every object version and every delete marker.
+3. Deletes the empty bucket.
+
+The script uses the same region and bucket naming as `deploy.sh` (`edutech-cfn-artifacts-<AWS_ACCOUNT_ID>-<region>`), and honors the `AWS_REGION` variable.
+
+After the bucket is deleted, `deploy.sh` cannot package templates. To deploy again, recreate the bucket first with `./scripts/artifact-bucket.sh`.
 
 ## 9. Security and cost considerations
 
-This is a learning and portfolio project.
+This is a learning and portfolio project, not a production-hardened architecture.
 
 - EC2 instances run in public subnets and have public IPv4 addresses.
 - Inbound HTTP TCP/80 is allowed from `0.0.0.0/0`.
