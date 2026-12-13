@@ -1,18 +1,46 @@
 [
   {
     "ParameterKey": "EnvironmentName",
-    "ParameterValue": "dev"
+    "ParameterValue": "ha-deploy"
   },
   {
     "ParameterKey": "VpcCidr",
-    "ParameterValue": "10.10.0.0/16"
+    "ParameterValue": "10.0.0.0/16"
   },
   {
-    "ParameterKey": "PublicSubnetCidr",
-    "ParameterValue": "10.10.1.0/24"
+    "ParameterKey": "PublicSubnetACidr",
+    "ParameterValue": "10.0.1.0/24"
   },
   {
-    "ParameterKey": "InstanceType",
-    "ParameterValue": "t3.micro"
+    "ParameterKey": "PublicSubnetBCidr",
+    "ParameterValue": "10.0.2.0/24"
+  },
+  {
+    "ParameterKey": "AppSubnetACidr",
+    "ParameterValue": "10.0.11.0/24"
+  },
+  {
+    "ParameterKey": "AppSubnetBCidr",
+    "ParameterValue": "10.0.12.0/24"
+  },
+  {
+    "ParameterKey": "DBSubnetACidr",
+    "ParameterValue": "10.0.21.0/24"
+  },
+  {
+    "ParameterKey": "DBSubnetBCidr",
+    "ParameterValue": "10.0.22.0/24"
+  },
+  {
+    "ParameterKey": "AppPort",
+    "ParameterValue": "3000"
+  },
+  {
+    "ParameterKey": "DBPort",
+    "ParameterValue": "5432"
+  },
+  {
+    "ParameterKey": "ALBIngressCidr",
+    "ParameterValue": "0.0.0.0/0"
   }
 ]

@@ -21,7 +21,7 @@ Parameters:
   PublicSubnetBCidr:
     Type: String
     Default: 10.0.2.0/24
-  
+
   AppSubnetACidr:
     Type: String
     Default: 10.0.11.0/24
@@ -37,12 +37,12 @@ Parameters:
   DBSubnetBCidr:
     Type: String
     Default: 10.0.22.0/24
-  
+
   AppPort:
     Type: Number
     Default: 3000
     Description: Port number for the application server.
-  
+
   DBPort:
     Type: Number
     Default: 5432
@@ -67,11 +67,11 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub ${EnvironmentName}-vpc
-  
+
   # --------------------------------
   # Internet Gateway
   # --------------------------------
-     
+
   InternetGateway:
     Type: AWS::EC2::InternetGateway
     Properties:
@@ -84,7 +84,7 @@ Resources:
     Properties:
       VpcId: !Ref HAVPC
       InternetGatewayId: !Ref InternetGateway
-  
+
   # ---------------------------------------------------------------
   # Public subnets (ALB nodes, NAT gateway)
   # MapPublicIpOnLaunch is false on purpose: nothing we launch here
@@ -106,7 +106,6 @@ Resources:
           Value: !Sub ${EnvironmentName}-public-a
         - Key: Tier
           Value: public
-  
 
   PublicSubnetB:
     Type: AWS::EC2::Subnet
@@ -122,7 +121,7 @@ Resources:
           Value: !Sub ${EnvironmentName}-public-b
         - Key: Tier
           Value: public
-  
+
   # ---------------------------------------------------------------
   #  Private app subnets (EC2 instances in the Auto Scaling group)
   # ---------------------------------------------------------------
@@ -141,7 +140,7 @@ Resources:
           Value: !Sub ${EnvironmentName}-app-a
         - Key: Tier
           Value: app
-  
+
   AppSubnetB:
     Type: AWS::EC2::Subnet
     Properties:
@@ -156,7 +155,6 @@ Resources:
           Value: !Sub ${EnvironmentName}-app-b
         - Key: Tier
           Value: app
-  
 
   # ---------------------------------------------------------------
   # Private database subnets (RDS instances)
@@ -176,7 +174,7 @@ Resources:
           Value: !Sub ${EnvironmentName}-db-a
         - Key: Tier
           Value: db
-  
+
   DBSubnetB:
     Type: AWS::EC2::Subnet
     Properties:
@@ -191,7 +189,7 @@ Resources:
           Value: !Sub ${EnvironmentName}-db-b
         - Key: Tier
           Value: db
-  
+
   #---------------------------------------------------------------
   # Public route table and route to the Internet Gateway
   #---------------------------------------------------------------
@@ -223,10 +221,10 @@ Resources:
     Properties:
       SubnetId: !Ref PublicSubnetB
       RouteTableId: !Ref PublicRouteTable
-  
-  
+
   # ---------------------------------------------------------------
-  # NAT gateway (single, in public subnet A 
+  # NAT gateway (he NAT gateway lives in a public subnet because 
+  # it needs its own route to the internet gateway 
   # and needs a fixed public address (Elastic IP).
   # COST: roughly $0.045/hour while it exists, plus data processing.
   # ---------------------------------------------------------------
@@ -239,7 +237,7 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub ${EnvironmentName}-nat-eip
-  
+
   NATGateway:
     Type: AWS::EC2::NatGateway
     Properties:
@@ -248,11 +246,12 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub ${EnvironmentName}-nat-gateway
-  
+
   #---------------------------------------------------------------
-  # Private route table for app and db subnets
+  # Private route tables (app subnets route through NAT, 
+  # db subnets are local-only)
   #---------------------------------------------------------------
-  
+
   AppRouteTableA:
     Type: AWS::EC2::RouteTable
     Properties:
@@ -261,7 +260,6 @@ Resources:
         - Key: Name
           Value: !Sub ${EnvironmentName}-app-rt-a
 
-  
   AppRouteTableB:
     Type: AWS::EC2::RouteTable
     Properties:
@@ -269,21 +267,21 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub ${EnvironmentName}-app-rt-b
-  
+
   AppDefaultRouteA:
     Type: AWS::EC2::Route
     Properties:
       RouteTableId: !Ref AppRouteTableA
       DestinationCidrBlock: 0.0.0.0/0
       NatGatewayId: !Ref NATGateway
-  
+
   AppDefaultRouteB:
     Type: AWS::EC2::Route
-    Properties: 
+    Properties:
       RouteTableId: !Ref AppRouteTableB
       DestinationCidrBlock: 0.0.0.0/0
       NatGatewayId: !Ref NATGateway
-  
+
   AppSubnetARouteTableAssociation:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
@@ -296,8 +294,6 @@ Resources:
       SubnetId: !Ref AppSubnetB
       RouteTableId: !Ref AppRouteTableB
 
-  
-
   DBRouteTable:
     Type: AWS::EC2::RouteTable
     Properties:
@@ -305,21 +301,19 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub ${EnvironmentName}-db-rt
-  
 
   DBSubnetARouteTableAssociation:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
       SubnetId: !Ref DBSubnetA
       RouteTableId: !Ref DBRouteTable
-  
+
   DBSubnetBRouteTableAssociation:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
       SubnetId: !Ref DBSubnetB
       RouteTableId: !Ref DBRouteTable
 
-  
   # ---------------------------------------------------------------
   # S3 gateway endpoint (free). Adds a route for the S3 prefix list
   # to the app route tables, so S3 traffic bypasses the NAT gateway.
@@ -337,7 +331,6 @@ Resources:
       Tags:
         - Key: Name
           Value: !Sub ${EnvironmentName}-s3-endpoint
-  
 
   # ---------------------------------------------------------------
   # Security groups
@@ -367,11 +360,10 @@ Resources:
       SecurityGroupEgress:
         - IpProtocol: -1
           CidrIp: 127.0.0.1/32
-          Description: No outbound traffic allowed
+          Description: Placeholder rule that removes the default allow-all egress
       Tags:
         - Key: Name
           Value: !Sub ${EnvironmentName}-alb-sg
-  
 
   AppSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -383,11 +375,10 @@ Resources:
           FromPort: 443
           ToPort: 443
           CidrIp: 0.0.0.0/0
-          Description: HTTPS out via NAT (SSM, Secrets Manager, CloudWatch, packages)
+          Description: HTTP out via NAT (SSM, Secrets Manager, CloudWatch, packages)
       Tags:
         - Key: Name
           Value: !Sub ${EnvironmentName}-app-sg
-  
 
   DBSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -411,8 +402,8 @@ Resources:
       FromPort: !Ref AppPort
       ToPort: !Ref AppPort
       DestinationSecurityGroupId: !Ref AppSecurityGroup
-      Description:  Allow traffic from the ALB to the app servers
-  
+      Description: Allow traffic from the ALB to the app servers
+
   AppFromALBIngress:
     Type: AWS::EC2::SecurityGroupIngress
     Properties:
@@ -421,8 +412,8 @@ Resources:
       FromPort: !Ref AppPort
       ToPort: !Ref AppPort
       SourceSecurityGroupId: !Ref ALBSecurityGroup
-      Description:  Allow traffic from the ALB to the app servers
-  
+      Description: Allow traffic from the ALB to the app servers
+
   # App <-> DB
   AppToDBEgress:
     Type: AWS::EC2::SecurityGroupEgress
@@ -433,7 +424,6 @@ Resources:
       ToPort: !Ref DBPort
       DestinationSecurityGroupId: !Ref DBSecurityGroup
       Description: Allow traffic from the app servers to the database servers
-  
 
   DBFromAppIngress:
     Type: AWS::EC2::SecurityGroupIngress
@@ -444,43 +434,47 @@ Resources:
       ToPort: !Ref DBPort
       SourceSecurityGroupId: !Ref AppSecurityGroup
       Description: Allow traffic from the app servers to the database servers
-  
+
 Outputs:
 
   VpcId:
     Value: !Ref HAVPC
-  
+
   InternetGatewayId:
     Value: !Ref InternetGateway
-  
+
   PublicSubnetIds:
-    Value: !Join [",", [!Ref PublicSubnetA, !Ref PublicSubnetB]]
-  
+    Value: !Join
+      - ','
+      - - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
+
   AppSubnetIds:
-    Value: !Join [",", [!Ref AppSubnetA, !Ref AppSubnetB]]
-  
+    Value: !Join
+      - ','
+      - - !Ref AppSubnetA
+        - !Ref AppSubnetB
+
   DBSubnetIds:
-    Value: !Join [",", [!Ref DBSubnetA, !Ref DBSubnetB]]
-  
+    Value: !Join
+      - ','
+      - - !Ref DBSubnetA
+        - !Ref DBSubnetB
+
   ALBSecurityGroupId:
     Value: !Ref ALBSecurityGroup
-  
+
   AppSecurityGroupId:
     Value: !Ref AppSecurityGroup
-  
+
   DBSecurityGroupId:
     Value: !Ref DBSecurityGroup
-  
+
   NATEIP:
     Value: !Ref NATEIP
-  
+
   NATGatewayId:
     Value: !Ref NATGateway
-  
+
   S3GatewayEndpointId:
     Value: !Ref S3GatewayEndpoint
-
-  
-
-
- 
