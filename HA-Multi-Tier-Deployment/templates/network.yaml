@@ -240,6 +240,7 @@ Resources:
 
   NATGateway:
     Type: AWS::EC2::NatGateway
+    DependsOn: PublicDefaultRoute
     Properties:
       AllocationId: !GetAtt NATEIP.AllocationId
       SubnetId: !Ref PublicSubnetA
@@ -375,7 +376,7 @@ Resources:
           FromPort: 443
           ToPort: 443
           CidrIp: 0.0.0.0/0
-          Description: HTTP out via NAT (SSM, Secrets Manager, CloudWatch, packages)
+          Description: HTTPS out via NAT (SSM, Secrets Manager, CloudWatch, packages)
       Tags:
         - Key: Name
           Value: !Sub ${EnvironmentName}-app-sg
