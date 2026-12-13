@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: >
+  EduTech Corp - Root template orchestrating
+  network and compute infrastructure.
+
+Parameters:
+
+  EnvironmentName:
+    Type: String
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+
+  VpcCidr:
+    Type: String
+
+  PublicSubnetCidr:
+    Type: String
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+
+  NetworkStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: network.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+        VpcCidr: !Ref VpcCidr
+        PublicSubnetCidr: !Ref PublicSubnetCidr
+
+  ComputeStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: compute.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+        VpcId: !GetAtt NetworkStack.Outputs.VpcId
+        PublicSubnetId: !GetAtt NetworkStack.Outputs.PublicSubnetId
+        InstanceType: !Ref InstanceType
+        LatestAmiId: !Ref LatestAmiId
+
+Outputs:
+
+  Environment:
+    Description: Environment deployed
+    Value: !Ref EnvironmentName
+
+  VpcId:
+    Description: Environment VPC ID
+    Value: !GetAtt NetworkStack.Outputs.VpcId
+
+  PublicSubnetId:
+    Description: Public subnet ID
+    Value: !GetAtt NetworkStack.Outputs.PublicSubnetId
+
+  WebServerInstanceId:
+    Description: EC2 instance ID
+    Value: !GetAtt ComputeStack.Outputs.WebServerInstanceId
+
+  WebServerPublicIp:
+    Description: Web server public IP
+    Value: !GetAtt ComputeStack.Outputs.WebServerPublicIp
+
+  WebsiteURL:
+    Description: EduTech website URL
+    Value: !GetAtt ComputeStack.Outputs.WebsiteURL

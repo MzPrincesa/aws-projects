@@ -1,0 +1,486 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: |
+  HA multi-tier platform - network layer
+
+Parameters:
+
+  EnvironmentName:
+    Type: String
+    Default: ha-deploy
+    Description: Prefix used in resource names and tags.
+
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+
+  PublicSubnetACidr:
+    Type: String
+    Default: 10.0.1.0/24
+
+  PublicSubnetBCidr:
+    Type: String
+    Default: 10.0.2.0/24
+  
+  AppSubnetACidr:
+    Type: String
+    Default: 10.0.11.0/24
+
+  AppSubnetBCidr:
+    Type: String
+    Default: 10.0.12.0/24
+
+  DBSubnetACidr:
+    Type: String
+    Default: 10.0.21.0/24
+
+  DBSubnetBCidr:
+    Type: String
+    Default: 10.0.22.0/24
+  
+  AppPort:
+    Type: Number
+    Default: 3000
+    Description: Port number for the application server.
+  
+  DBPort:
+    Type: Number
+    Default: 5432
+    Description: Port number for the database server.
+
+  ALBIngressCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: CIDR block for the ALB ingress rule.
+
+Resources:
+  #--------------------------------
+  # VPC
+  #--------------------------------
+
+  HAVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-vpc
+  
+  # --------------------------------
+  # Internet Gateway
+  # --------------------------------
+     
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-igw
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref HAVPC
+      InternetGatewayId: !Ref InternetGateway
+  
+  # ---------------------------------------------------------------
+  # Public subnets (ALB nodes, NAT gateway)
+  # MapPublicIpOnLaunch is false on purpose: nothing we launch here
+  # needs an auto-assigned public IP (the NAT gateway gets an Elastic
+  # IP explicitly, and ALB nodes are managed by AWS)
+  # ---------------------------------------------------------------
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref HAVPC
+      CidrBlock: !Ref PublicSubnetACidr
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ''
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-public-a
+        - Key: Tier
+          Value: public
+  
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref HAVPC
+      CidrBlock: !Ref PublicSubnetBCidr
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select
+        - 1
+        - !GetAZs ''
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-public-b
+        - Key: Tier
+          Value: public
+  
+  # ---------------------------------------------------------------
+  #  Private app subnets (EC2 instances in the Auto Scaling group)
+  # ---------------------------------------------------------------
+
+  AppSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref HAVPC
+      CidrBlock: !Ref AppSubnetACidr
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ''
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-app-a
+        - Key: Tier
+          Value: app
+  
+  AppSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref HAVPC
+      CidrBlock: !Ref AppSubnetBCidr
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select
+        - 1
+        - !GetAZs ''
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-app-b
+        - Key: Tier
+          Value: app
+  
+
+  # ---------------------------------------------------------------
+  # Private database subnets (RDS instances)
+  # ---------------------------------------------------------------
+
+  DBSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref HAVPC
+      CidrBlock: !Ref DBSubnetACidr
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ''
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-db-a
+        - Key: Tier
+          Value: db
+  
+  DBSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref HAVPC
+      CidrBlock: !Ref DBSubnetBCidr
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select
+        - 1
+        - !GetAZs ''
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-db-b
+        - Key: Tier
+          Value: db
+  
+  #---------------------------------------------------------------
+  # Public route table and route to the Internet Gateway
+  #---------------------------------------------------------------
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref HAVPC
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-public-rt
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+  
+  
+  # ---------------------------------------------------------------
+  # NAT gateway (single, in public subnet A 
+  # and needs a fixed public address (Elastic IP).
+  # COST: roughly $0.045/hour while it exists, plus data processing.
+  # ---------------------------------------------------------------
+
+  NATEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: AttachGateway
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-nat-eip
+  
+  NATGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NATEIP.AllocationId
+      SubnetId: !Ref PublicSubnetA
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-nat-gateway
+  
+  #---------------------------------------------------------------
+  # Private route table for app and db subnets
+  #---------------------------------------------------------------
+  
+  AppRouteTableA:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref HAVPC
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-app-rt-a
+
+  
+  AppRouteTableB:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref HAVPC
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-app-rt-b
+  
+  AppDefaultRouteA:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref AppRouteTableA
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NATGateway
+  
+  AppDefaultRouteB:
+    Type: AWS::EC2::Route
+    Properties: 
+      RouteTableId: !Ref AppRouteTableB
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NATGateway
+  
+  AppSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref AppSubnetA
+      RouteTableId: !Ref AppRouteTableA
+
+  AppSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref AppSubnetB
+      RouteTableId: !Ref AppRouteTableB
+
+  
+
+  DBRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref HAVPC
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-db-rt
+  
+
+  DBSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref DBSubnetA
+      RouteTableId: !Ref DBRouteTable
+  
+  DBSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref DBSubnetB
+      RouteTableId: !Ref DBRouteTable
+
+  
+  # ---------------------------------------------------------------
+  # S3 gateway endpoint (free). Adds a route for the S3 prefix list
+  # to the app route tables, so S3 traffic bypasses the NAT gateway.
+  # ---------------------------------------------------------------
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref HAVPC
+      VpcEndpointType: Gateway
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      RouteTableIds:
+        - !Ref AppRouteTableA
+        - !Ref AppRouteTableB
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-s3-endpoint
+  
+
+  # ---------------------------------------------------------------
+  # Security groups
+  # The groups are created first, WITHOUT rules that point at each
+  # other, then the cross-references are added as separate rule
+  # resources below. Putting them inline would create a circular
+  # dependency (alb-sg needs app-sg, app-sg needs alb-sg).
+  #
+  # Egress: if a group defines no egress rules, CloudFormation leaves
+  # AWS's default "allow all outbound" in place. To remove it we give
+  # the group at least one egress rule of our own. The 127.0.0.1/32
+  # rule is a well-known idiom for "effectively no outbound": it
+  # matches nothing that is reachable.
+  # ---------------------------------------------------------------
+
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Public load balancer
+      VpcId: !Ref HAVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !Ref ALBIngressCidr
+          Description: Allow HTTP from the Internet
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 127.0.0.1/32
+          Description: No outbound traffic allowed
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-alb-sg
+  
+
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Application servers
+      VpcId: !Ref HAVPC
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS out via NAT (SSM, Secrets Manager, CloudWatch, packages)
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-app-sg
+  
+
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Database servers
+      VpcId: !Ref HAVPC
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 127.0.0.1/32
+          Description: Placeholder that removes the default allow-all egress
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-db-sg
+
+  # ALB <-> App
+  ALBToAppEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref ALBSecurityGroup
+      IpProtocol: tcp
+      FromPort: !Ref AppPort
+      ToPort: !Ref AppPort
+      DestinationSecurityGroupId: !Ref AppSecurityGroup
+      Description:  Allow traffic from the ALB to the app servers
+  
+  AppFromALBIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref AppSecurityGroup
+      IpProtocol: tcp
+      FromPort: !Ref AppPort
+      ToPort: !Ref AppPort
+      SourceSecurityGroupId: !Ref ALBSecurityGroup
+      Description:  Allow traffic from the ALB to the app servers
+  
+  # App <-> DB
+  AppToDBEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref AppSecurityGroup
+      IpProtocol: tcp
+      FromPort: !Ref DBPort
+      ToPort: !Ref DBPort
+      DestinationSecurityGroupId: !Ref DBSecurityGroup
+      Description: Allow traffic from the app servers to the database servers
+  
+
+  DBFromAppIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref DBSecurityGroup
+      IpProtocol: tcp
+      FromPort: !Ref DBPort
+      ToPort: !Ref DBPort
+      SourceSecurityGroupId: !Ref AppSecurityGroup
+      Description: Allow traffic from the app servers to the database servers
+  
+Outputs:
+
+  VpcId:
+    Value: !Ref HAVPC
+  
+  InternetGatewayId:
+    Value: !Ref InternetGateway
+  
+  PublicSubnetIds:
+    Value: !Join [",", [!Ref PublicSubnetA, !Ref PublicSubnetB]]
+  
+  AppSubnetIds:
+    Value: !Join [",", [!Ref AppSubnetA, !Ref AppSubnetB]]
+  
+  DBSubnetIds:
+    Value: !Join [",", [!Ref DBSubnetA, !Ref DBSubnetB]]
+  
+  ALBSecurityGroupId:
+    Value: !Ref ALBSecurityGroup
+  
+  AppSecurityGroupId:
+    Value: !Ref AppSecurityGroup
+  
+  DBSecurityGroupId:
+    Value: !Ref DBSecurityGroup
+  
+  NATEIP:
+    Value: !Ref NATEIP
+  
+  NATGatewayId:
+    Value: !Ref NATGateway
+  
+  S3GatewayEndpointId:
+    Value: !Ref S3GatewayEndpoint
+
+  
+
+
+ 
